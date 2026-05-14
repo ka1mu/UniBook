@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Campus Bookshelf | 大学教科書リサイクル</title>
+    <!-- Fonts & Icons -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;800&family=Noto+Sans+JP:wght@400;700&display=swap" rel="stylesheet">
+    <script src="https://unpkg.com/@phosphor-icons/web"></script>
+    <script src="https://unpkg.com/html5-qrcode"></script>
+    <!-- Google Identity Services -->
+    <script src="https://accounts.google.com/gsi/client" async defer></script>
+  </head>
+  <body>
+    <div id="app">
+      <!-- ログイン画面 -->
+      <div id="login-screen" class="animate-fade-in" style="display: none; position: fixed; inset: 0; background: #f8fafc; z-index: 3000; padding: 40px 24px; text-align: center; flex-direction: column; justify-content: center;">
+        <div class="logo-icon-large">B</div>
+        <h1 class="logo-text-large">Campus<span>Bookshelf</span></h1>
+        <p style="margin-bottom: 40px; color: #64748b; font-weight: 600;">大学内教科書リサイクル</p>
+        
+        <div id="google-btn-container" style="display: flex; justify-content: center; margin-bottom: 24px;">
+          <div id="g_id_onload"
+               data-client_id="%VITE_GOOGLE_CLIENT_ID%"
+               data-context="signin"
+               data-ux_mode="popup"
+               data-callback="handleCredentialResponse"
+               data-auto_prompt="false">
+          </div>
+          <div class="g_id_signin" data-type="standard" data-shape="pill" data-theme="outline" data-text="signin_with" data-size="large" data-logo_alignment="left"></div>
+        </div>
+        
+        <p style="border-top: 1px solid #eee; padding-top: 24px; font-size: 0.8rem; color: #94a3b8;">
+          ※大学用Googleアカウントでログインしてください
+        </p>
+      </div>
+
+      <!-- メインコンテンツ -->
+      <main id="main-content">
+        <div class="loading-screen"><div class="spinner"></div></div>
+      </main>
+
+      <!-- 下部ナビゲーション -->
+      <nav class="glass-nav">
+        <div class="nav-content">
+          <button id="btn-home" class="nav-btn active">
+            <i class="ph-house"></i>
+            <span>在庫</span>
+          </button>
+          <button id="btn-sell" class="nav-btn">
+            <i class="ph-plus-circle"></i>
+            <span>出品</span>
+          </button>
+          <button id="btn-profile" class="nav-btn">
+            <i class="ph-user"></i>
+            <span>マイページ</span>
+          </button>
+        </div>
+      </nav>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
