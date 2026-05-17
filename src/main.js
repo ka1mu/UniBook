@@ -3,33 +3,83 @@ import './style.css'
 // --- 1. 定数・API設定 ---
 const BOOK_API_URL = 'https://api.openbd.jp/v1/get?isbn=';
 
+// --- Supabase 初期化 ---
+let supabase = null;
+try {
+  const envUrl = import.meta.env.VITE_SUPABASE_URL || '';
+  const supabaseUrl = envUrl.replace(/\/rest\/v1\/?$/, ''); // URL末尾の不要なパスを削除
+  const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
+
+  if (!supabaseUrl || !supabaseKey) {
+    alert("エラー: .env のキーが読み込まれていません！\nサーバー(npm run dev)を再起動して、画面をリロードしてください。");
+  } else if (window.supabase) {
+    supabase = window.supabase.createClient(supabaseUrl, supabaseKey);
+  }
+} catch (e) {
+  console.error("Supabase初期化エラー:", e);
+}
+
+// --- 1.5. GPS設定 (接近検知) ---
+const ENABLE_GPS_CHECK = import.meta.env.VITE_ENABLE_GPS_CHECK === 'true';
+const LOCKER_COORDINATES = {
+  lat: parseFloat(import.meta.env.VITE_LOCKER_LAT || '35.6048'),
+  lng: parseFloat(import.meta.env.VITE_LOCKER_LNG || '139.6837')
+};
+const ALLOWED_DISTANCE_METERS = 50;
+
+const calculateDistance = (lat1, lon1, lat2, lon2) => {
+  const R = 6371e3; // Earth radius in meters
+  const rad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * rad;
+  const dLon = (lon2 - lon1) * rad;
+  const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1 * rad) * Math.cos(lat2 * rad) *
+    Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return R * c;
+};
+
+window.verifyLocation = () => {
+  return new Promise((resolve, reject) => {
+    if (!ENABLE_GPS_CHECK) return resolve(true);
+
+    if (!navigator.geolocation) {
+      showToast("お使いのブラウザは位置情報に対応していません");
+      return reject(new Error("Geolocation not supported"));
+    }
+
+    showToast("ロッカーとの距離を確認しています...");
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        const userLat = position.coords.latitude;
+        const userLng = position.coords.longitude;
+        const distance = calculateDistance(userLat, userLng, LOCKER_COORDINATES.lat, LOCKER_COORDINATES.lng);
+
+        if (distance <= ALLOWED_DISTANCE_METERS) {
+          resolve(true);
+        } else {
+          showToast(`ロッカーに近づいてください (現在約 ${Math.round(distance)}m 離れています)`);
+          reject(new Error("Too far"));
+        }
+      },
+      (error) => {
+        let msg = "位置情報の取得に失敗しました";
+        if (error.code === error.PERMISSION_DENIED) msg = "ブラウザの位置情報アクセスを許可してください";
+        showToast(msg);
+        reject(error);
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+    );
+  });
+};
+
 // --- 2. 状態管理 (State) ---
 const state = {
   isLoggedIn: false,
   searchQuery: '',
   currentView: 'home',
-  books: [
-    { 
-      id: '001', 
-      title: 'ゼロからわかる Python 入門', 
-      subtitle: 'プログラミングの基礎から実践まで',
-      author: '株式会社ビープラウド',
-      price: 800, 
-      hasMarking: false, 
-      status: 'in-stock', 
-      seller: 'User123' 
-    },
-    { 
-      id: '002', 
-      title: '統計学入門 (基礎統計学I)', 
-      subtitle: '東京大学出版会',
-      author: '東京大学教養学部統計学教室',
-      price: 1200, 
-      hasMarking: true, 
-      status: 'in-stock', 
-      seller: 'User456' 
-    }
-  ],
+  books: [],
+  isLockerOpen: false,
   user: {
     id: '',
     name: '',
@@ -40,12 +90,41 @@ const state = {
 };
 
 // --- 3. ユーティリティ ---
-const saveState = () => localStorage.setItem('campus_bookshelf_state', JSON.stringify(state));
+const saveState = () => localStorage.setItem('unibook_state', JSON.stringify(state));
 const loadState = () => {
-  const saved = localStorage.getItem('campus_bookshelf_state');
+  const saved = localStorage.getItem('unibook_state');
   if (saved) {
     const parsed = JSON.parse(saved);
-    Object.assign(state, parsed);
+    state.isLoggedIn = parsed.isLoggedIn;
+    state.user = parsed.user || state.user;
+    state.currentView = parsed.currentView || 'home';
+    state.searchQuery = parsed.searchQuery || '';
+  }
+};
+
+window.fetchBooks = async () => {
+  if (!supabase) return;
+  try {
+    const { data, error } = await supabase.from('books').select('*').order('created_at', { ascending: false });
+    if (error) throw error;
+    if (data) {
+      state.books = data.map(b => ({
+        id: b.id,
+        title: b.title,
+        author: b.author,
+        price: b.price,
+        hasMarking: b.has_marking,
+        damage: b.damage,
+        description: b.description,
+        status: b.status,
+        seller: b.seller,
+        buyer: b.buyer
+      }));
+      if (state.currentView === 'home') renderHome();
+      else if (state.currentView === 'profile') renderProfile();
+    }
+  } catch (err) {
+    console.error("fetchBooksエラー:", err);
   }
 };
 
@@ -63,7 +142,7 @@ window.handleCredentialResponse = (response) => {
   try {
     const base64Url = response.credential.split('.')[1];
     const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
-    const jsonPayload = decodeURIComponent(atob(base64).split('').map(c => 
+    const jsonPayload = decodeURIComponent(atob(base64).split('').map(c =>
       '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2)
     ).join(''));
 
@@ -76,15 +155,15 @@ window.handleCredentialResponse = (response) => {
       picture: userData.picture,
       paypayId: state.user.paypayId || ''
     };
-    
+
     document.getElementById('login-screen').style.display = 'none';
     saveState();
-    
+
     // ログイン後、もともと開こうとしていた画面を再描画
     if (state.currentView === 'sell') renderSell();
     else if (state.currentView === 'profile') renderProfile();
     else renderHome();
-    
+
     showToast(`${state.user.name}さん、こんにちは！`);
   } catch (e) {
     showToast("ログインに失敗しました。");
@@ -110,7 +189,7 @@ window.handleLogout = () => {
 const renderHome = () => {
   state.currentView = 'home';
   const main = document.getElementById('main-content');
-  
+
   // 検索実行時のフィルタリング
   const filtered = state.books.filter(b => {
     if (b.status !== 'in-stock') return false;
@@ -122,8 +201,8 @@ const renderHome = () => {
   main.innerHTML = `
     <div class="header">
       <div class="logo-container">
-        <div class="logo-icon">B</div>
-        <h1 class="logo-text">Campus<span>Bookshelf</span></h1>
+        <div class="logo-icon">U</div>
+        <h1 class="logo-text">Uni<span>Book</span></h1>
       </div>
       
       <!-- 検索バーの改善: 背景色と枠線を追加 -->
@@ -136,6 +215,27 @@ const renderHome = () => {
       </div>
     </div>
 
+    <!-- ロッカー解錠状態バナーと解錠ボタンの切り替え -->
+    ${state.isLockerOpen ? `
+      <div class="animate-fade-in" style="margin: 0 20px 20px; padding: 18px 24px; background: rgba(16, 185, 129, 0.15); border: 2px solid var(--accent); border-radius: 20px; display: flex; align-items: center; justify-content: space-between; backdrop-filter: blur(8px); box-shadow: 0 8px 32px rgba(16, 185, 129, 0.1);">
+        <div style="display: flex; align-items: center; gap: 10px; color: var(--accent); font-weight: 800; font-size: 0.9rem;">
+          <div style="width: 32px; height: 32px; background: var(--accent); border-radius: 50%; display: flex; align-items: center; justify-content: center; color: white; font-size: 1rem; box-shadow: 0 4px 10px rgba(16, 185, 129, 0.2);">🔓</div>
+          <span>ロッカーが解錠されています</span>
+        </div>
+        <button class="btn btn-secondary" onclick="lockLockerSilently()" style="width: auto; padding: 10px 18px; font-size: 0.75rem; background: var(--accent); color: white; border: none; font-weight: 800; border-radius: 12px; box-shadow: 0 4px 12px rgba(16, 185, 129, 0.3);">
+          扉を閉めて施錠する
+        </button>
+      </div>
+    ` : `
+      <!-- ロッカー一括解錠ボタン (フローティング) -->
+      <div style="position: sticky; top: 10px; z-index: 100; padding: 0 16px; margin-bottom: 20px;">
+        <button class="btn btn-primary" onclick="handleOpenLockerForView()" style="width: 100%; height: 60px; font-size: 1rem; background: var(--primary); box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3); border-radius: 16px;">
+          <i class="ph-lock-open" style="font-size: 1.4rem; vertical-align: middle; margin-right: 8px;"></i>
+          ロッカーを解錠して中身を確認する
+        </button>
+      </div>
+    `}
+
     <div class="animate-fade-in">
       ${filtered.length > 0 ? filtered.map(book => `
         <div class="card book-card">
@@ -145,20 +245,17 @@ const renderHome = () => {
               <h3 style="margin-top: 10px; font-size: 1.05rem; font-weight: 800; line-height: 1.4;">${book.title}</h3>
               ${book.subtitle ? `<p style="font-size: 0.75rem; color: var(--text-muted); margin-top: 2px;">${book.subtitle}</p>` : ''}
               <p style="font-size: 0.8rem; font-weight: 600; color: var(--primary); margin-top: 8px;">${book.author || '著者不明'}</p>
-              <div style="margin-top: 10px;">
-                <span class="badge ${book.hasMarking ? 'badge-warning' : 'badge-success'}">${book.hasMarking ? '書き込みあり' : '書き込みなし'}</span>
+              <div style="margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px;">
+                <span class="badge ${book.hasMarking === 'yes' || book.hasMarking === true ? 'badge-danger' : book.hasMarking === 'few' ? 'badge-warning' : 'badge-success'}">${book.hasMarking === 'yes' || book.hasMarking === true ? '書き込みあり' : book.hasMarking === 'few' ? '書き込みほとんどなし' : '書き込みなし'}</span>
+                <span class="badge ${book.damage === 'yes' ? 'badge-danger' : book.damage === 'few' ? 'badge-warning' : 'badge-success'}">${book.damage === 'yes' ? '傷・汚れあり' : book.damage === 'few' ? '傷・汚れほとんどなし' : '傷・汚れなし'}</span>
               </div>
+              ${book.description ? `<p style="font-size: 0.75rem; color: var(--text-dark); margin-top: 12px; background: #f8fafc; padding: 8px; border-radius: 8px; border: 1px solid #e2e8f0;">${book.description}</p>` : ''}
             </div>
             <div class="price-tag"><span>¥</span>${book.price}</div>
           </div>
           <div style="margin-top: 20px; padding-top: 16px; border-top: 1px solid #f1f5f9;">
-            <label class="checkbox-container">
-              <input type="checkbox" id="confirm-${book.id}">
-              <div class="checkmark"></div>
-              <span style="font-size: 0.75rem; color: var(--text-muted); font-weight: 600;">実物を確認しました。内容に納得して購入します。</span>
-            </label>
-            <button class="btn btn-primary" style="margin-top: 16px; background: #ff0033;" onclick="handlePurchase('${book.id}')">
-              <i class="ph-wallet"></i> PayPayで支払う
+            <button class="btn btn-primary" style="margin-top: 8px; background: var(--secondary);" onclick="handlePurchase('${book.id}')">
+              <i class="ph-shopping-cart"></i> この本を購入する
             </button>
           </div>
         </div>
@@ -171,7 +268,7 @@ const renderHome = () => {
     state.searchQuery = document.getElementById('search-input-field').value;
     renderHome();
   };
-  
+
   // Enterキーでも検索実行
   document.getElementById('search-input-field').onkeypress = (e) => {
     if (e.key === 'Enter') {
@@ -204,7 +301,7 @@ const renderSell = () => {
     </div>
     <div class="card animate-fade-in" style="padding-bottom: 40px;">
       <div style="margin-bottom: 24px;">
-        <label class="form-label">ISBNスキャン</label>
+        <label class="form-label">バーコードスキャン</label>
         <div id="reader" style="width: 100%; border-radius: 20px; overflow: hidden; background: #000; margin-bottom: 12px; position: relative;">
           <div style="position: absolute; top: 10px; width: 100%; text-align: center; color: white; background: rgba(0,0,0,0.4); font-size: 0.7rem; padding: 4px; z-index: 10;">上側のバーコード(978...)を枠内に</div>
         </div>
@@ -229,36 +326,41 @@ const renderSell = () => {
       <div class="form-group" style="margin-bottom: 24px;">
         <label class="form-label">書き込み</label>
         <div style="display: flex; gap: 10px;">
-          <button class="btn btn-secondary" id="marking-no" onclick="setMarking(false)" style="background: #dcfce7;">なし</button>
-          <button class="btn btn-secondary" id="marking-yes" onclick="setMarking(true)">あり</button>
+          <button class="btn btn-secondary marking-btn" id="marking-none" onclick="setMarking('none')" style="background: #dcfce7; border-color: #166534;">なし</button>
+          <button class="btn btn-secondary marking-btn" id="marking-few" onclick="setMarking('few')">ほとんどなし</button>
+          <button class="btn btn-secondary marking-btn" id="marking-yes" onclick="setMarking('yes')">あり</button>
         </div>
       </div>
-
-      <div style="margin-bottom: 24px; padding: 16px; background: #f1f5f9; border-radius: 16px;">
-        <label class="checkbox-container">
-          <input type="checkbox" id="sticker-confirmed">
-          <div class="checkmark"></div>
-          <span style="font-size: 0.8rem; font-weight: 800; color: var(--text-dark);">シールを本に貼りました</span>
-        </label>
+      <div class="form-group" style="margin-bottom: 24px;">
+        <label class="form-label">傷、汚れ等</label>
+        <div style="display: flex; gap: 10px;">
+          <button class="btn btn-secondary damage-btn" id="damage-none" onclick="setDamage('none')" style="background: #dcfce7; border-color: #166534;">なし</button>
+          <button class="btn btn-secondary damage-btn" id="damage-few" onclick="setDamage('few')">ほとんどなし</button>
+          <button class="btn btn-secondary damage-btn" id="damage-yes" onclick="setDamage('yes')">あり</button>
+        </div>
       </div>
-      
+      <div class="form-group" style="margin-bottom: 24px;">
+        <label class="form-label">記述（特記事項など）</label>
+        <textarea id="description-input" class="form-input" placeholder="例: 授業で指定された教科書です。数ページにマーカーがあります。" style="min-height: 80px; resize: vertical;"></textarea>
+      </div>
+
       <p style="font-size: 0.65rem; color: var(--text-muted); text-align: center; margin-bottom: 12px;">※1000円以下は手数料50%、以上は一律500円</p>
-      <button class="btn btn-primary" onclick="showSellConfirmation()" style="background: var(--secondary);"><i class="ph-check-circle"></i> 出品する</button>
+      <button class="btn btn-primary" onclick="showSellConfirmation()" style="background: var(--secondary);"><i class="ph-check-circle"></i> 出品登録を完了し確認に進む</button>
     </div>
 
     <!-- カスタム確認モーダル -->
-    <div id="sell-confirm-modal" class="login-overlay" style="display: none; align-items: center; justify-content: center; z-index: 2000; background: rgba(0,0,0,0.6);">
-      <div class="card animate-fade-in" style="width: 90%; max-width: 360px; padding: 32px 24px; margin: 0; text-align: center;">
-        <div class="logo-icon-large" style="width: 56px; height: 56px; font-size: 1.5rem; background: var(--secondary);">!</div>
-        <h3 style="font-weight: 800; margin-bottom: 16px;">重要：免責事項</h3>
-        <p style="font-size: 0.8rem; line-height: 1.6; color: var(--text-dark); text-align: left; background: #fff5f5; padding: 16px; border-radius: 12px; margin-bottom: 24px; border: 1px solid #feb2b2;">
+    <div id="sell-confirm-modal" class="login-overlay" style="display: none; align-items: center; justify-content: center; z-index: 2000; background: rgba(15, 23, 42, 0.4); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); transition: all 0.3s ease;">
+      <div class="card" style="width: 90%; max-width: 380px; padding: 32px 28px; margin: 0; text-align: center; border-radius: 24px; border: 1px solid rgba(255, 255, 255, 0.25); box-shadow: 0 20px 40px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.15); background: rgba(255, 255, 255, 0.95); animation: modalPopUp 0.3s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;">
+        <div class="logo-icon-large" style="width: 60px; height: 60px; font-size: 1.8rem; background: linear-gradient(135deg, #ef4444, #f87171); color: white; margin: 0 auto 20px; box-shadow: 0 8px 16px rgba(239, 68, 68, 0.2); display: flex; align-items: center; justify-content: center; border-radius: 50%;">⚠️</div>
+        <h3 style="font-weight: 800; margin-bottom: 12px; font-size: 1.2rem; color: #1e293b;">重要：免責事項</h3>
+        <p style="font-size: 0.8rem; line-height: 1.6; color: #7f1d1d; text-align: left; background: #fff5f5; padding: 18px; border-radius: 16px; margin-bottom: 24px; border: 1px solid #fee2e2; box-shadow: inset 0 2px 4px rgba(239, 68, 68, 0.05);">
           本サービスでの紛失・盗難・破損について、運営側は一切の責任を負いません。また、棚に本を置いた時点で上記に同意したものとみなします。
         </p>
-        <div id="confirm-profit-summary" style="margin-bottom: 24px; font-weight: 800; font-size: 0.9rem;"></div>
+        <div id="confirm-profit-summary" style="margin-bottom: 28px; font-weight: 800; font-size: 0.95rem; background: #f8fafc; padding: 14px; border-radius: 16px; border: 1px solid #e2e8f0;"></div>
         
         <div style="display: flex; flex-direction: column; gap: 12px;">
-          <button class="btn btn-primary" onclick="handleFinalListBook()" style="background: var(--secondary);">同意して出品を完了する</button>
-          <button class="btn btn-secondary" onclick="hideSellConfirmation()">キャンセル</button>
+          <button class="btn btn-primary" onclick="handleFinalListBook()" style="background: linear-gradient(135deg, var(--secondary), #f59e0b); border: none; box-shadow: 0 4px 12px rgba(245, 158, 11, 0.25); font-weight: 800; padding: 16px 20px; border-radius: 14px; color: white;">同意してロッカーを開けて出品する</button>
+          <button class="btn btn-secondary" onclick="hideSellConfirmation()" style="background: transparent; border: 1px solid #cbd5e1; color: #64748b; font-weight: 700; padding: 14px 20px; border-radius: 14px; transition: all 0.2s;">キャンセル</button>
         </div>
       </div>
     </div>
@@ -279,13 +381,11 @@ window.showSellConfirmation = () => {
   const author = document.getElementById('author-input').value;
   const priceInput = document.getElementById('price-input').value;
   const price = parseInt(priceInput);
-  const stickerConfirmed = document.getElementById('sticker-confirmed').checked;
 
   if (!idInput || !title || !priceInput) return showToast('必須項目（シール番号、タイトル、価格）を入力してください');
   if (price < 100) return showToast('価格は100円以上に設定してください');
   if (price < 0 || parseInt(idInput) < 0) return showToast('マイナスの値は入力できません');
-  if (!stickerConfirmed) return showToast('「シールを本に貼りました」にチェックしてください');
-  
+
   if (!state.user.paypayId) {
     showToast('先にマイページでPayPay IDを登録してください');
     setActiveNav('btn-profile');
@@ -305,26 +405,46 @@ window.hideSellConfirmation = () => {
   document.getElementById('sell-confirm-modal').style.display = 'none';
 };
 
-window.handleFinalListBook = () => {
+window.handleFinalListBook = async () => {
+  try {
+    await verifyLocation();
+  } catch (e) {
+    return; // GPS制限によりキャンセル
+  }
+
   const idInput = document.getElementById('id-input').value;
   const title = document.getElementById('title-input').value;
   const author = document.getElementById('author-input').value;
+  const description = document.getElementById('description-input').value;
   const price = parseInt(document.getElementById('price-input').value);
 
-  state.books.unshift({
-    id: idInput.padStart(3, '0'),
-    title,
-    author,
-    price: price,
-    hasMarking: currentMarking,
-    status: 'in-stock',
-    seller: state.user.id
-  });
-  saveState();
+  const bookId = idInput.padStart(3, '0');
+
+  if (supabase) {
+    try {
+      const { error } = await supabase.from('books').insert({
+        id: bookId,
+        title,
+        author,
+        price,
+        has_marking: currentMarking,
+        damage: currentDamage,
+        description,
+        status: 'in-stock',
+        seller: state.user.id
+      });
+      if (error) throw error;
+      fetchBooks();
+    } catch (err) {
+      console.error(err);
+      return showToast("本の登録エラー: " + err.message);
+    }
+  }
+
   hideSellConfirmation();
-  showToast('出品完了！棚に本を置いてください。');
-  setActiveNav('btn-home');
-  renderHome();
+
+  // ハードウェア解錠リクエスト (出品)
+  requestUnlock('sell', bookId);
 };
 
 const renderProfile = () => {
@@ -400,18 +520,32 @@ const renderProfile = () => {
 };
 
 // --- 6. アクション ---
-window.handlePurchase = (id) => {
-  if (!document.getElementById(`confirm-${id}`).checked) return showToast('「実物を確認しました」にチェックをしてください');
-  
-  const book = state.books.find(b => b.id === id);
-  if (book) {
-    book.status = 'sold';
-    book.buyer = state.user.id || 'guest-user';
-    saveState();
+window.handleOpenLockerForView = async () => {
+  if (!state.isLoggedIn) {
+    return renderLoginRequired("ロッカーを開けるには、ログインが必要です。");
+  }
+  try {
+    await verifyLocation();
+  } catch (e) {
+    return;
+  }
+  showTransactionUI('unlocking');
+  requestUnlock('view', '000'); // 閲覧用の仮ID
+};
+
+window.handlePurchase = async (id) => {
+  if (!state.isLoggedIn) {
+    return renderLoginRequired("購入するには、ログインが必要です。");
   }
 
-  showToast('PayPayを起動します...');
-  setTimeout(() => window.location.href = "https://paypay.ne.jp/", 1000);
+  // もし扉が開いていない場合は、先に解錠を促す
+  if (!state.isLockerOpen) {
+    showToast('先に「ロッカーを解錠して中身を確認する」ボタンを押して扉を開けてください', true);
+    return;
+  }
+
+  // 購入処理 (DB更新と、ハードウェアへの完了リクエスト)
+  requestCompletion('buy_confirm', id);
 };
 
 window.handleListBook = () => {
@@ -433,7 +567,7 @@ window.handleListBook = () => {
 
   const profit = calculateProfit(price);
   const msg = `【出品の最終確認】\n\n・紛失/盗難等の責任は負いません\n・あなたの受取額: ¥${profit}\n\nよろしいですか？`;
-  
+
   if (window.confirm(msg)) {
     state.books.unshift({
       id: idInput.padStart(3, '0'),
@@ -451,11 +585,26 @@ window.handleListBook = () => {
   }
 };
 
-let currentMarking = false;
+let currentMarking = 'none';
 window.setMarking = (val) => {
   currentMarking = val;
-  document.getElementById('marking-no').style.background = val ? 'white' : '#dcfce7';
-  document.getElementById('marking-yes').style.background = val ? '#fee2e2' : 'white';
+  document.getElementById('marking-none').style.background = val === 'none' ? '#dcfce7' : 'white';
+  document.getElementById('marking-none').style.borderColor = val === 'none' ? '#166534' : '#e2e8f0';
+  document.getElementById('marking-few').style.background = val === 'few' ? '#fef9c3' : 'white';
+  document.getElementById('marking-few').style.borderColor = val === 'few' ? '#854d0e' : '#e2e8f0';
+  document.getElementById('marking-yes').style.background = val === 'yes' ? '#fee2e2' : 'white';
+  document.getElementById('marking-yes').style.borderColor = val === 'yes' ? '#991b1b' : '#e2e8f0';
+};
+
+let currentDamage = 'none';
+window.setDamage = (val) => {
+  currentDamage = val;
+  document.getElementById('damage-none').style.background = val === 'none' ? '#dcfce7' : 'white';
+  document.getElementById('damage-none').style.borderColor = val === 'none' ? '#166534' : '#e2e8f0';
+  document.getElementById('damage-few').style.background = val === 'few' ? '#fef9c3' : 'white';
+  document.getElementById('damage-few').style.borderColor = val === 'few' ? '#854d0e' : '#e2e8f0';
+  document.getElementById('damage-yes').style.background = val === 'yes' ? '#fee2e2' : 'white';
+  document.getElementById('damage-yes').style.borderColor = val === 'yes' ? '#991b1b' : '#e2e8f0';
 };
 
 window.simulateSale = () => {
@@ -514,18 +663,250 @@ document.getElementById('btn-home').onclick = () => { setActiveNav('btn-home'); 
 document.getElementById('btn-sell').onclick = () => { setActiveNav('btn-sell'); renderSell(); };
 document.getElementById('btn-profile').onclick = () => { setActiveNav('btn-profile'); renderProfile(); };
 
+// --- 9. ハードウェア連携 (Supabase) ---
+let hardwarePollingInterval = null;
+let currentTransactionId = null;
+
+window.requestUnlock = async (type, bookId) => {
+  try {
+    // 1. Transactionレコード作成
+    const { data: tx, error: txErr } = await supabase
+      .from('transactions')
+      .insert([{ type: type, book_id: bookId }])
+      .select()
+      .single();
+
+    if (txErr) throw txErr;
+    currentTransactionId = tx.id;
+
+    // 2. Hardware state更新 (unlock_requested)
+    const { error: hwErr } = await supabase
+      .from('hardware_state')
+      .update({ status: 'unlock_requested', current_transaction_id: currentTransactionId })
+      .eq('id', 1);
+
+    if (hwErr) throw hwErr;
+
+    // UI更新: 「解錠中...」
+    showTransactionUI('unlocking');
+    startPolling('unlocked', () => {
+      state.isLockerOpen = true;
+      showTransactionUI('unlocked', type, bookId);
+    });
+
+  } catch (err) {
+    console.error(err);
+    showToast("ハードウェア連携エラー: " + err.message);
+  }
+};
+
+window.requestCompletion = async (action, bookId) => {
+  if (action === 'buy_confirm') {
+    // 購入確定の場合のみ、ここでDBをsoldにする
+    try {
+      const { error } = await supabase.from('books').update({ status: 'sold', buyer: state.user.id }).eq('id', bookId);
+      if (error) throw error;
+      fetchBooks();
+    } catch(err) {
+      console.error(err);
+      return showToast("購入エラー: " + err.message);
+    }
+  }
+
+  try {
+    const { error: hwErr } = await supabase
+      .from('hardware_state')
+      .update({ status: 'completion_requested' })
+      .eq('id', 1);
+
+    if (hwErr) throw hwErr;
+
+    // UI更新: 「施錠確認中...」
+    showTransactionUI('locking');
+    startPolling('locked', () => {
+      state.isLockerOpen = false;
+      showTransactionUI('completed', action);
+      currentTransactionId = null;
+    });
+
+  } catch (err) {
+    console.error(err);
+    showToast("完了リクエストエラー: " + err.message);
+  }
+};
+
+window.retryUnlock = async (type, bookId) => {
+  try {
+    showTransactionUI('unlocking');
+    const { error: hwErr } = await supabase
+      .from('hardware_state')
+      .update({ status: 'unlock_requested' })
+      .eq('id', 1);
+    if (hwErr) throw hwErr;
+
+    startPolling('unlocked', () => {
+      showTransactionUI('unlocked', type, bookId);
+    });
+  } catch(e) {
+    console.error(e);
+  }
+};
+
+const startPolling = (targetStatus, callback) => {
+  if (hardwarePollingInterval) clearInterval(hardwarePollingInterval);
+
+  hardwarePollingInterval = setInterval(async () => {
+    try {
+      const { data, error } = await supabase
+        .from('hardware_state')
+        .select('status')
+        .eq('id', 1)
+        .single();
+
+      if (!error && data.status === targetStatus) {
+        clearInterval(hardwarePollingInterval);
+        callback();
+      }
+    } catch (e) {
+      console.error("Polling error", e);
+    }
+  }, 2000); // 2秒ごとにポーリング
+};
+
+const showTransactionUI = (step, type = 'buy', bookId = null) => {
+  let overlay = document.getElementById('hardware-overlay');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'hardware-overlay';
+    overlay.className = 'login-overlay animate-fade-in';
+    overlay.style = 'display: flex; align-items: center; justify-content: center; z-index: 4000; background: rgba(0,0,0,0.8); position: fixed; inset: 0;';
+    document.body.appendChild(overlay);
+  }
+
+  let html = '';
+  if (step === 'unlocking') {
+    html = `
+      <div class="card" style="width: 90%; max-width: 360px; text-align: center;">
+        <div class="spinner" style="margin: 0 auto 20px;"></div>
+        <h3 style="font-weight: 800;">扉を解錠しています...</h3>
+        <p style="font-size: 0.8rem; color: var(--text-muted); margin-top: 10px;">ハードウェア(ESP32)が応答するのをお待ちください。</p>
+      </div>
+    `;
+  } else if (step === 'unlocked') {
+    if (type === 'sell') {
+      html = `
+        <div class="card" style="width: 90%; max-width: 360px; text-align: center;">
+          <div class="logo-icon-large" style="width: 56px; height: 56px; font-size: 1.5rem; background: var(--primary); margin-bottom: 20px;">🔓</div>
+          <h3 style="font-weight: 800; color: var(--primary);">扉が開きました！</h3>
+          <p style="font-size: 0.8rem; color: var(--text-dark); margin-top: 10px; background: #f8fafc; padding: 12px; border-radius: 8px;">
+            本を入れて、扉をカチャッと閉めてください。
+          </p>
+          <div style="display: flex; flex-direction: column; gap: 12px; margin-top: 20px;">
+            <button class="btn btn-primary" onclick="requestCompletion('sell', '${bookId}')" style="background: var(--secondary);">本を入れて、扉を閉めました</button>
+            <button class="btn btn-secondary" onclick="retryUnlock('${type}', '${bookId}')" style="font-size: 0.75rem;">間違えて扉を閉めてしまった(開け直す)</button>
+          </div>
+        </div>
+      `;
+    } else if (type === 'view') {
+      html = `
+        <div class="card animate-fade-in" style="width: 90%; max-width: 360px; text-align: center;">
+          <div class="logo-icon-large" style="width: 56px; height: 56px; font-size: 1.5rem; background: var(--primary); margin-bottom: 20px;">🔓</div>
+          <h3 style="font-weight: 800; color: var(--primary);">扉が開きました！</h3>
+          <p style="font-size: 0.8rem; color: var(--text-dark); margin-top: 10px; background: #f8fafc; padding: 12px; border-radius: 8px;">
+            ロッカーの扉が開きました。<br>本を取り出して状態を確認してください。
+          </p>
+          <div style="display: flex; flex-direction: column; gap: 12px; margin-top: 20px;">
+            <button class="btn btn-primary" onclick="closeViewUnlockUI()" style="background: var(--secondary);">確認しました</button>
+          </div>
+        </div>
+      `;
+    } else {
+      html = `
+        <div class="card" style="width: 90%; max-width: 360px; text-align: center;">
+          <div class="logo-icon-large" style="width: 56px; height: 56px; font-size: 1.5rem; background: var(--primary); margin-bottom: 20px;">🔓</div>
+          <h3 style="font-weight: 800; color: var(--primary);">扉が開きました！</h3>
+          <p style="font-size: 0.8rem; color: var(--text-dark); margin-top: 10px; background: #f8fafc; padding: 12px; border-radius: 8px;">
+            本を取り出して中身を確認してください。
+          </p>
+          <div style="display: flex; flex-direction: column; gap: 12px; margin-top: 20px;">
+            <button class="btn btn-primary" onclick="requestCompletion('buy_confirm', '${bookId}')" style="background: var(--secondary);">購入を確定して、扉を閉めました</button>
+            <button class="btn btn-secondary" onclick="requestCompletion('buy_cancel', '${bookId}')" style="background: #f1f5f9;">購入をやめて本を戻し、扉を閉めました</button>
+            <button class="btn btn-secondary" onclick="retryUnlock('${type}', '${bookId}')" style="font-size: 0.75rem; border:none; color: var(--text-muted); background:transparent;">間違えて扉を閉めてしまった(開け直す)</button>
+          </div>
+        </div>
+      `;
+    }
+  } else if (step === 'locking') {
+    html = `
+      <div class="card" style="width: 90%; max-width: 360px; text-align: center;">
+        <div class="spinner" style="margin: 0 auto 20px;"></div>
+        <h3 style="font-weight: 800;">扉の閉鎖を確認しています...</h3>
+        <p style="font-size: 0.8rem; color: var(--text-muted); margin-top: 10px;">扉が確実に閉まっているかをハードウェアが確認し、完了処理を行います。</p>
+      </div>
+    `;
+  } else if (step === 'completed') {
+    const isCancel = type === 'buy_cancel';
+    html = `
+      <div class="card" style="width: 90%; max-width: 360px; text-align: center;">
+        <div class="logo-icon-large" style="width: 56px; height: 56px; font-size: 1.5rem; background: var(--primary); margin-bottom: 20px;">🔒</div>
+        <h3 style="font-weight: 800;">${isCancel ? 'キャンセル完了' : '取引完了！'}</h3>
+        <p style="font-size: 0.8rem; color: var(--text-muted); margin-top: 10px;">ご利用ありがとうございました。</p>
+        <button class="btn btn-primary" onclick="closeTransactionUI()" style="margin-top: 20px;">元の画面に戻る</button>
+      </div>
+    `;
+  }
+  overlay.innerHTML = html;
+};
+
+window.closeTransactionUI = () => {
+  const overlay = document.getElementById('hardware-overlay');
+  if (overlay) overlay.remove();
+  state.isLockerOpen = false;
+  setActiveNav('btn-home');
+  renderHome();
+};
+
+window.closeViewUnlockUI = () => {
+  const overlay = document.getElementById('hardware-overlay');
+  if (overlay) overlay.remove();
+  state.isLockerOpen = true;
+  renderHome();
+};
+
+window.lockLockerSilently = async () => {
+  try {
+    showTransactionUI('locking');
+    const { error: hwErr } = await supabase
+      .from('hardware_state')
+      .update({ status: 'completion_requested' })
+      .eq('id', 1);
+
+    if (hwErr) throw hwErr;
+
+    startPolling('locked', () => {
+      showTransactionUI('completed', 'buy_cancel'); // 施錠完了処理と同じUIを流用
+      state.isLockerOpen = false;
+      currentTransactionId = null;
+    });
+  } catch (e) {
+    console.error(e);
+    showToast("施錠エラー: " + e.message);
+  }
+};
+
 // --- 初期化 ---
 window.addEventListener('DOMContentLoaded', () => {
   try {
     loadState();
-    
+    if (supabase) fetchBooks();
+
     // 起動時は常にホーム（在庫一覧）を表示
     const main = document.getElementById('main-content');
-    if (main) main.innerHTML = ''; 
-    
+    if (main) main.innerHTML = '';
+
     // ログイン画面は最初隠しておく
     document.getElementById('login-screen').style.display = 'none';
-    
+
     renderHome();
     setActiveNav('btn-home');
   } catch (e) {
@@ -539,7 +920,7 @@ const renderLoginRequired = (message) => {
   const main = document.getElementById('main-content');
   main.innerHTML = `
     <div class="animate-fade-in" style="text-align: center; padding: 60px 24px;">
-      <div class="logo-icon-large" style="width: 64px; height: 64px; font-size: 2rem;">B</div>
+      <div class="logo-icon-large" style="width: 64px; height: 64px; font-size: 2rem;">U</div>
       <h2 style="font-weight: 800; margin-bottom: 12px;">ログインが必要です</h2>
       <p style="color: var(--text-muted); font-size: 0.9rem; margin-bottom: 32px;">${message}</p>
       
