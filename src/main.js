@@ -25,7 +25,7 @@ const LOCKER_COORDINATES = {
   lat: parseFloat(import.meta.env.VITE_LOCKER_LAT || '35.6048'),
   lng: parseFloat(import.meta.env.VITE_LOCKER_LNG || '139.6837')
 };
-const ALLOWED_DISTANCE_METERS = 50;
+const ALLOWED_DISTANCE_METERS = 100;
 
 const calculateDistance = (lat1, lon1, lat2, lon2) => {
   const R = 6371e3; // Earth radius in meters
@@ -108,18 +108,40 @@ window.fetchBooks = async () => {
     const { data, error } = await supabase.from('books').select('*').order('created_at', { ascending: false });
     if (error) throw error;
     if (data) {
-      state.books = data.map(b => ({
-        id: b.id,
-        title: b.title,
-        author: b.author,
-        price: b.price,
-        hasMarking: b.has_marking,
-        damage: b.damage,
-        description: b.description,
-        status: b.status,
-        seller: b.seller,
-        buyer: b.buyer
-      }));
+      const now = new Date().getTime();
+      const expiredBookIds = [];
+      state.books = data.map(b => {
+        let status = b.status;
+        let buyer = b.buyer;
+        if (status === 'reserved' && b.reserved_at) {
+          const reservedTime = new Date(b.reserved_at).getTime();
+          if (now - reservedTime > 24 * 60 * 60 * 1000) { // 24 hours
+            status = 'in-stock';
+            buyer = null;
+            expiredBookIds.push(b.id);
+          }
+        }
+        return {
+          id: b.id,
+          title: b.title,
+          author: b.author,
+          price: b.price,
+          hasMarking: b.has_marking,
+          damage: b.damage,
+          description: b.description,
+          status: status,
+          seller: b.seller,
+          buyer: buyer,
+          reservedAt: b.reserved_at
+        };
+      });
+
+      if (expiredBookIds.length > 0) {
+        expiredBookIds.forEach(async (id) => {
+          await supabase.from('books').update({ status: 'in-stock', buyer: null, reserved_at: null }).eq('id', id);
+        });
+      }
+
       if (state.currentView === 'home') renderHome();
       else if (state.currentView === 'profile') renderProfile();
     }
@@ -192,7 +214,7 @@ const renderHome = () => {
 
   // 検索実行時のフィルタリング
   const filtered = state.books.filter(b => {
-    if (b.status !== 'in-stock') return false;
+    if (b.status !== 'in-stock' && b.status !== 'reserved') return false;
     const q = state.searchQuery.toLowerCase();
     if (!q) return true; // 検索ワードがなければ全表示
     return b.title.toLowerCase().includes(q) || (b.author && b.author.toLowerCase().includes(q)) || b.id.includes(q);
@@ -238,7 +260,8 @@ const renderHome = () => {
 
     <div class="animate-fade-in">
       ${filtered.length > 0 ? filtered.map(book => `
-        <div class="card book-card">
+        <div class="card book-card" style="${book.status === 'reserved' ? 'opacity: 0.7; position: relative; overflow: hidden;' : ''}">
+          ${book.status === 'reserved' ? `<div style="position: absolute; top: 12px; right: -24px; background: var(--secondary); color: white; padding: 4px 32px; font-size: 0.8rem; font-weight: 800; transform: rotate(45deg); box-shadow: 0 4px 12px rgba(0,0,0,0.15); z-index: 10;">予約済み</div>` : ''}
           <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;">
             <div style="flex: 1;">
               <span class="serial-number">シールNo.${book.id}</span>
@@ -253,11 +276,20 @@ const renderHome = () => {
             </div>
             <div class="price-tag"><span>¥</span>${book.price}</div>
           </div>
-          <div style="margin-top: 20px; padding-top: 16px; border-top: 1px solid #f1f5f9;">
-            <button class="btn btn-primary" style="margin-top: 8px; background: var(--secondary);" onclick="handlePurchase('${book.id}')">
-              <i class="ph-shopping-cart"></i> この本を購入する
-            </button>
-          </div>
+          ${book.status === 'reserved' ? `
+            <div style="margin-top: 20px; padding-top: 16px; border-top: 1px solid #f1f5f9; text-align: center;">
+              <p style="color: var(--secondary); font-weight: 800; font-size: 0.9rem;">この本はすでに予約されています</p>
+            </div>
+          ` : `
+            <div style="margin-top: 20px; padding-top: 16px; border-top: 1px solid #f1f5f9; display: flex; flex-direction: column; gap: 8px;">
+              <button class="btn btn-primary" style="margin-top: 8px; background: var(--secondary); ${!state.isLockerOpen ? 'opacity: 0.5; cursor: not-allowed;' : ''}" onclick="${state.isLockerOpen ? `handlePurchase('${book.id}')` : ''}" ${!state.isLockerOpen ? 'disabled' : ''}>
+                <i class="ph-shopping-cart"></i> この本を購入する
+              </button>
+              <button class="btn btn-secondary" style="border: 1px solid var(--primary); color: var(--primary); font-weight: 700; width: 100%; display: flex; align-items: center; justify-content: center; gap: 8px;" onclick="handleReserve('${book.id}')">
+                <i class="ph-bookmark-simple"></i> この本を予約する
+              </button>
+            </div>
+          `}
         </div>
       `).join('') : '<p style="text-align: center; padding: 40px; color: var(--text-muted);">本が見つかりませんでした</p>'}
     </div>
@@ -455,7 +487,8 @@ const renderProfile = () => {
   state.currentView = 'profile';
   const mySold = state.books.filter(b => b.seller === state.user.id && b.status === 'sold');
   const totalProfit = mySold.reduce((sum, b) => sum + calculateProfit(b.price), 0);
-  const myPurchases = state.books.filter(b => b.buyer === state.user.id);
+  const myPurchases = state.books.filter(b => b.buyer === state.user.id && b.status === 'sold');
+  const myReservations = state.books.filter(b => b.buyer === state.user.id && b.status === 'reserved');
 
   const main = document.getElementById('main-content');
   main.innerHTML = `
@@ -477,6 +510,24 @@ const renderProfile = () => {
     </div>
 
     <div style="padding: 0 20px;">
+      <div style="margin-bottom: 24px;">
+        <h3 style="font-size: 0.9rem; margin-bottom: 12px; display: flex; justify-content: space-between;">予約中の本 <span style="font-size: 0.7rem; font-weight: 400;">(${myReservations.length}冊)</span></h3>
+        ${myReservations.map(b => `
+          <div style="background: rgba(79, 70, 229, 0.05); padding: 16px; border-radius: 12px; margin-bottom: 8px; border: 1px solid rgba(79, 70, 229, 0.2);">
+            <div style="font-size: 0.8rem; font-weight: 800;">${b.title}</div>
+            <div style="font-size: 0.7rem; color: var(--text-muted); margin-top: 4px;">価格: ¥${b.price} / シールNo.${b.id}</div>
+            <div style="margin-top: 12px; display: flex; gap: 8px;">
+              <button class="btn btn-primary" onclick="handleOpenLockerForReserve('${b.id}')" style="font-size: 0.75rem; padding: 8px 12px; width: auto; font-weight: 800; background: var(--primary); border: none;">
+                <i class="ph-lock-open"></i> ロッカーを解錠して受け取る
+              </button>
+              <button class="btn btn-secondary" onclick="handleCancelReservation('${b.id}')" style="font-size: 0.75rem; padding: 8px 12px; width: auto; font-weight: 700; color: #991b1b; background: #fee2e2; border: none;">
+                予約キャンセル
+              </button>
+            </div>
+          </div>
+        `).join('') || '<p style="font-size: 0.7rem; color: var(--text-muted); text-align: center;">予約中の本はありません</p>'}
+      </div>
+
       <div style="margin-bottom: 24px;">
         <h3 style="font-size: 0.9rem; margin-bottom: 12px; display: flex; justify-content: space-between;">売却履歴 <span style="font-size: 0.7rem; font-weight: 400;">(利益確定分)</span></h3>
         ${mySold.map(b => `
@@ -514,6 +565,12 @@ const renderProfile = () => {
         `).join('') || '<p style="font-size: 0.7rem; color: var(--text-muted); text-align: center;">現在出品中の本はありません</p>'}
       </div>
     </div>
+    
+    <div style="padding: 0 20px; margin-bottom: 20px;">
+      <a href="/about.html" class="btn btn-secondary" style="width: 100%; border: 1px solid var(--primary-light); color: var(--primary); text-decoration: none; font-weight: 800; font-size: 0.9rem; display: flex; align-items: center; gap: 8px; justify-content: center;">
+        <i class="ph-info" style="font-size: 1.2rem;"></i> UniBook 運営団体・公式サイト
+      </a>
+    </div>
 
     <button class="btn btn-secondary" onclick="handleLogout()" style="margin: 0 20px 40px; width: calc(100% - 40px); background: #fee2e2; color: #991b1b; border: none;">ログアウト</button>
   `;
@@ -546,6 +603,64 @@ window.handlePurchase = async (id) => {
 
   // 購入処理 (DB更新と、ハードウェアへの完了リクエスト)
   requestCompletion('buy_confirm', id);
+};
+
+window.handleReserve = async (bookId) => {
+  if (!state.isLoggedIn) {
+    return renderLoginRequired("予約するには、ログインが必要です。");
+  }
+
+  const currentReservations = state.books.filter(b => b.buyer === state.user.id && b.status === 'reserved');
+  if (currentReservations.length >= 3) {
+    return showToast("一度に予約できるのは3冊までです", true);
+  }
+
+  try {
+    if (supabase) {
+      const { error } = await supabase
+        .from('books')
+        .update({ status: 'reserved', buyer: state.user.id, reserved_at: new Date().toISOString() })
+        .eq('id', bookId);
+
+      if (error) throw error;
+
+      showToast("本の予約が完了しました！1日以内に取りに来てください。");
+      await fetchBooks();
+    }
+  } catch (err) {
+    console.error(err);
+    showToast("予約エラー: " + err.message);
+  }
+};
+
+window.handleOpenLockerForReserve = async (bookId) => {
+  try {
+    await verifyLocation();
+  } catch (e) {
+    return;
+  }
+  showTransactionUI('unlocking');
+  requestUnlock('buy', bookId);
+};
+
+window.handleCancelReservation = async (bookId) => {
+  if (!window.confirm("予約をキャンセルしますか？")) return;
+  try {
+    if (supabase) {
+      const { error } = await supabase
+        .from('books')
+        .update({ status: 'in-stock', buyer: null })
+        .eq('id', bookId);
+
+      if (error) throw error;
+
+      showToast("予約をキャンセルしました");
+      await fetchBooks();
+    }
+  } catch (err) {
+    console.error(err);
+    showToast("予約キャンセルエラー: " + err.message);
+  }
 };
 
 window.handleListBook = () => {
@@ -669,6 +784,13 @@ let currentTransactionId = null;
 
 window.requestUnlock = async (type, bookId) => {
   try {
+    // 排他制御: 他のユーザーが操作中か確認
+    const { data: hw, error: hwCheckErr } = await supabase.from('hardware_state').select('status').eq('id', 1).single();
+    if (hwCheckErr) throw hwCheckErr;
+    if (hw.status !== 'locked') {
+      return showToast("現在他のユーザーがロッカーを操作中です。しばらくお待ちください。", true);
+    }
+
     // 1. Transactionレコード作成
     const { data: tx, error: txErr } = await supabase
       .from('transactions')
@@ -722,12 +844,8 @@ window.requestCompletion = async (action, bookId) => {
     if (hwErr) throw hwErr;
 
     // UI更新: 「施錠確認中...」
-    showTransactionUI('locking');
-    startPolling('locked', () => {
-      state.isLockerOpen = false;
-      showTransactionUI('completed', action);
-      currentTransactionId = null;
-    });
+    showTransactionUI('locking', action, bookId);
+    checkDoorLockWithTimeout(action, bookId);
 
   } catch (err) {
     console.error(err);
@@ -771,6 +889,45 @@ const startPolling = (targetStatus, callback) => {
       console.error("Polling error", e);
     }
   }, 2000); // 2秒ごとにポーリング
+};
+
+const checkDoorLockWithTimeout = (action, bookId) => {
+  // 2秒待ってから1回だけチェックする
+  setTimeout(async () => {
+    try {
+      const { data, error } = await supabase
+        .from('hardware_state')
+        .select('status')
+        .eq('id', 1)
+        .single();
+
+      if (!error && data.status === 'locked') {
+        state.isLockerOpen = false;
+        showTransactionUI('completed', action);
+        currentTransactionId = null;
+      } else {
+        showTransactionUI('not_locked', action, bookId);
+      }
+    } catch (e) {
+      console.error(e);
+      showTransactionUI('not_locked', action, bookId);
+    }
+  }, 2000);
+};
+
+window.retryLocking = async (action, bookId) => {
+  try {
+    showTransactionUI('locking', action, bookId);
+    const { error: hwErr } = await supabase
+      .from('hardware_state')
+      .update({ status: 'completion_requested' })
+      .eq('id', 1);
+    if (hwErr) throw hwErr;
+    checkDoorLockWithTimeout(action, bookId);
+  } catch (e) {
+    console.error(e);
+    showToast("再確認エラー: " + e.message);
+  }
 };
 
 const showTransactionUI = (step, type = 'buy', bookId = null) => {
@@ -844,6 +1001,19 @@ const showTransactionUI = (step, type = 'buy', bookId = null) => {
         <p style="font-size: 0.8rem; color: var(--text-muted); margin-top: 10px;">扉が確実に閉まっているかをハードウェアが確認し、完了処理を行います。</p>
       </div>
     `;
+  } else if (step === 'not_locked') {
+    html = `
+      <div class="card" style="width: 90%; max-width: 360px; text-align: center; border: 2px solid var(--secondary);">
+        <div class="logo-icon-large" style="width: 56px; height: 56px; font-size: 1.5rem; background: var(--secondary); margin-bottom: 20px;">⚠️</div>
+        <h3 style="font-weight: 800; color: var(--secondary);">しまっていません</h3>
+        <p style="font-size: 0.8rem; color: var(--text-dark); margin-top: 10px; background: #fff5f5; padding: 12px; border-radius: 8px;">
+          扉が完全に閉まっていないか、センサーが検知できていません。扉をしっかり閉めてから、再確認ボタンを押してください。
+        </p>
+        <div style="display: flex; flex-direction: column; gap: 12px; margin-top: 20px;">
+          <button class="btn btn-primary" onclick="retryLocking('${type}', '${bookId}')" style="background: var(--primary);">扉を閉めたので再確認する</button>
+        </div>
+      </div>
+    `;
   } else if (step === 'completed') {
     const isCancel = type === 'buy_cancel';
     html = `
@@ -883,11 +1053,7 @@ window.lockLockerSilently = async () => {
 
     if (hwErr) throw hwErr;
 
-    startPolling('locked', () => {
-      showTransactionUI('completed', 'buy_cancel'); // 施錠完了処理と同じUIを流用
-      state.isLockerOpen = false;
-      currentTransactionId = null;
-    });
+    checkDoorLockWithTimeout('buy_cancel', null);
   } catch (e) {
     console.error(e);
     showToast("施錠エラー: " + e.message);
