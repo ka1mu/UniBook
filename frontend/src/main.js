@@ -19,13 +19,25 @@ try {
   console.error("Supabase初期化エラー:", e);
 }
 
+import { AppConfig } from './config.js';
+
 // --- 1.5. GPS設定 (接近検知) ---
-const ENABLE_GPS_CHECK = import.meta.env.VITE_ENABLE_GPS_CHECK === 'true';
+const ENABLE_GPS_CHECK = AppConfig.ENABLE_GPS_CHECK;
+
+let latKey, lngKey;
+if (AppConfig.ACTIVE_LOCATION === 'home') {
+  latKey = import.meta.env.VITE_HOME_LAT;
+  lngKey = import.meta.env.VITE_HOME_LNG;
+} else {
+  latKey = import.meta.env.VITE_OOKAYAMA_LAT;
+  lngKey = import.meta.env.VITE_OOKAYAMA_LNG;
+}
+
 const LOCKER_COORDINATES = {
-  lat: parseFloat(import.meta.env.VITE_LOCKER_LAT || '35.6048'),
-  lng: parseFloat(import.meta.env.VITE_LOCKER_LNG || '139.6837')
+  lat: parseFloat(latKey || '35.6048'),
+  lng: parseFloat(lngKey || '139.6837')
 };
-const ALLOWED_DISTANCE_METERS = 100;
+const ALLOWED_DISTANCE_METERS = AppConfig.ALLOWED_DISTANCE_METERS;
 
 const calculateDistance = (lat1, lon1, lat2, lon2) => {
   const R = 6371e3; // Earth radius in meters
@@ -892,7 +904,7 @@ const startPolling = (targetStatus, callback) => {
 };
 
 const checkDoorLockWithTimeout = (action, bookId) => {
-  // 2秒待ってから1回だけチェックする
+  // 5秒待ってから1回だけチェックする
   setTimeout(async () => {
     try {
       const { data, error } = await supabase
@@ -912,7 +924,7 @@ const checkDoorLockWithTimeout = (action, bookId) => {
       console.error(e);
       showTransactionUI('not_locked', action, bookId);
     }
-  }, 2000);
+  }, 5000);
 };
 
 window.retryLocking = async (action, bookId) => {
