@@ -1,0 +1,62 @@
+name: Deploy Vite App to GitHub Pages
+
+on:
+  # developブランチとmainブランチにpushされた時に自動で動かす
+  push:
+    branches:
+      - develop
+      - main
+  # 手動で実行できるようにする設定
+  workflow_dispatch:
+
+# GitHub Pagesへのデプロイ権限を設定
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# 同時実行を制御（古いビルドより新しいビルドを優先）
+concurrency:
+  group: 'pages'
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: ./frontend
+        run: npm ci
+
+      - name: Build
+        working-directory: ./frontend
+        # 実際にGitHub Pages上で環境変数が使えるように、とりあえず.env.exampleの値を流し込む
+        # ※本来はGitHubのSecretsに登録しますが、今回はテスト用にそのまま埋め込みます
+        run: |
+          cp .env.example .env
+          npm run build
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v4
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: './frontend/dist'
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
