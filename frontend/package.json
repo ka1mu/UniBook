@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:home": "vite --mode home",
+    "dev:ookayama": "vite --mode ookayama",
     "build": "vite build",
     "preview": "vite preview"
   },

@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>大岡山1号機 実機対応配線図</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+      import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.esm.min.mjs';
+      mermaid.initialize({ 
+        startOnLoad: true, 
+        theme: 'base',
+        themeVariables: {
+          primaryColor: '#e0f2fe',
+          primaryTextColor: '#0f172a',
+          primaryBorderColor: '#0ea5e9',
+          lineColor: '#334155',
+          secondaryColor: '#fef08a',
+          tertiaryColor: '#fecdd3'
+        }
+      });
+    </script>
+    <style>
+        body { background-color: #f8fafc; padding: 20px; font-family: sans-serif; }
+        .container { max-width: 1000px; margin: 0 auto; background: white; padding: 30px; border-radius: 16px; box-shadow: 0 10px 25px -5px rgba(0,0,0,0.1); }
+        .mermaid { display: flex; justify-content: center; margin-top: 20px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1 class="text-3xl font-bold text-slate-800 mb-2">大岡山1号機 実機配線マニュアル</h1>
+        <p class="text-slate-500 mb-6">お手元のパーツ（D4184 MOSFET等）の表記に合わせた最新の図面です。</p>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
+            <div class="bg-red-50 border-l-4 border-red-500 p-4">
+                <h3 class="font-bold text-red-800">⚠️ 絶対に守ること</h3>
+                <ul class="list-disc ml-5 mt-2 text-sm text-red-900 space-y-1">
+                    <li><strong>降圧コンバータ:</strong> ESP32に繋ぐ前にテスターで測り、必ず <strong>5.0V</strong> に調整すること。</li>
+                    <li><strong>ダイオード:</strong> <strong>銀色の線がある方</strong> をソレノイドの <strong>プラス(+)側</strong> に向けて並列に繋ぐこと。</li>
+                </ul>
+            </div>
+            <div class="bg-blue-50 border-l-4 border-blue-500 p-4">
+                <h3 class="font-bold text-blue-800">💡 接続のヒント</h3>
+                <ul class="list-disc ml-5 mt-2 text-sm text-blue-900 space-y-1">
+                    <li>GND（マイナス）はすべて共通の「地面(0V)」です。すべて繋いでOK！</li>
+                    <li>MOSFETのネジ端子は、被膜を剥いた金属部分だけをしっかり締め込んでください。</li>
+                </ul>
+            </div>
+        </div>
+
+        <div class="mermaid">
+        graph TD
+            subgraph Power ["1. 電源入力"]
+                AC[ACアダプタ 9V] -- 2.1mmジャック --> DCJ[DCジャック変換]
+                DCJ -- "+" --> MOS_P["MOSFET [+] 端子"]
+                DCJ -- "-" --> MOS_N["MOSFET [-] 端子"]
+                DCJ -- "+" --> CONV_IN["降圧コンバータ IN"]
+                DCJ -- "-" --> CONV_GND["降圧コンバータ GND"]
+            end
+
+            subgraph Logic ["2. 制御系 (ESP32)"]
+                CONV_OUT["降圧コンバータ OUT<br/>(5.0V調整後)"] --> ESP_5V["ESP32 [5V] ピン"]
+                CONV_GND --> ESP_GND["ESP32 [GND] ピン"]
+                
+                ESP_G12["ESP32 [GPIO 12]"] -- "解錠命令" --> MOS_PWM["MOSFET [PWM] ピン"]
+                ESP_GND -- "共通GND" --> MOS_SGND["MOSFET [GND] ピン"]
+                
+                ESP_G13["ESP32 [GPIO 13]"] -- "開閉検知" --> SW["ドアスイッチ"]
+                SW --> ESP_GND
+            end
+
+            subgraph Load ["3. 駆動系 (ソレノイド)"]
+                MOS_P_OUT["MOSFET [+] 出力"] -- "9V" --> SOL_P["ソレノイド (赤線等)"]
+                MOS_LOAD["MOSFET [LOAD] 出力"] -- "制御戻り" --> SOL_N["ソレノイド (黒線等)"]
+                
+                DIODE["保護ダイオード"]
+                SOL_P -. "銀色の線がある方" .- DIODE
+                SOL_N -. "線がない方" .- DIODE
+            end
+
+            style AC fill:#f1f5f9,stroke:#334155
+            style ESP_5V fill:#e0f2fe,stroke:#0ea5e9
+            style SOL_P fill:#fef08a,stroke:#eab308
+            style MOS_PWM fill:#fecdd3,stroke:#e11d48
+        </div>
+
+        <div class="mt-8 grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+            <div class="p-4 bg-slate-50 rounded-lg">
+                <h4 class="font-bold mb-2">MOSFET (D4184)</h4>
+                <p>・PWM: ESPの12へ<br/>・GND: ESPのGNDへ<br/>・+: 9Vの(+)へ<br/>・-: 9Vの(-)へ<br/>・LOAD: ソレノイドの黒へ</p>
+            </div>
+            <div class="p-4 bg-slate-50 rounded-lg">
+                <h4 class="font-bold mb-2">降圧コンバータ</h4>
+                <p>・IN: 9Vの(+)へ<br/>・GND: 9Vの(-)と共通<br/>・OUT: ESPの5Vへ(要調整)</p>
+            </div>
+            <div class="p-4 bg-slate-50 rounded-lg">
+                <h4 class="font-bold mb-2">ドアスイッチ</h4>
+                <p>・片方: ESPの13へ<br/>・もう片方: ESPのGNDへ<br/>(順不同)</p>
+            </div>
+        </div>
+    </div>
+</body>
+</html>

@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>Campus Bookshelf | 大学教科書リサイクル</title>
+    <title>UniBook | 大学教科書リサイクル</title>
     <!-- Fonts & Icons -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -12,13 +12,17 @@
     <script src="https://unpkg.com/html5-qrcode"></script>
     <!-- Google Identity Services -->
     <script src="https://accounts.google.com/gsi/client" async defer></script>
+    <!-- Stripe.js -->
+    <script src="https://js.stripe.com/v3/"></script>
+    <!-- Supabase JS CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   </head>
   <body>
     <div id="app">
       <!-- ログイン画面 -->
       <div id="login-screen" class="animate-fade-in" style="display: none; position: fixed; inset: 0; background: #f8fafc; z-index: 3000; padding: 40px 24px; text-align: center; flex-direction: column; justify-content: center;">
-        <div class="logo-icon-large">B</div>
-        <h1 class="logo-text-large">Campus<span>Bookshelf</span></h1>
+        <div class="logo-icon-large">U</div>
+        <h1 class="logo-text-large">Uni<span>Book</span></h1>
         <p style="margin-bottom: 40px; color: #64748b; font-weight: 600;">大学内教科書リサイクル</p>
         
         <div id="google-btn-container" style="display: flex; justify-content: center; margin-bottom: 24px;">
@@ -32,9 +36,13 @@
           <div class="g_id_signin" data-type="standard" data-shape="pill" data-theme="outline" data-text="signin_with" data-size="large" data-logo_alignment="left"></div>
         </div>
         
-        <p style="border-top: 1px solid #eee; padding-top: 24px; font-size: 0.8rem; color: #94a3b8;">
+        <p style="border-top: 1px solid #eee; padding-top: 24px; font-size: 0.8rem; color: #94a3b8; margin-bottom: 20px;">
           ※大学用Googleアカウントでログインしてください
         </p>
+        
+        <a href="/about.html" style="color: #4f46e5; text-decoration: none; font-weight: 700; font-size: 0.85rem; display: inline-flex; align-items: center; gap: 6px; justify-content: center; transition: transform 0.2s;" onmouseover="this.style.transform='translateY(-1px)'" onmouseout="this.style.transform='none'">
+          <i class="ph-info" style="font-size: 1.15rem; vertical-align: middle;"></i> UniBook公式紹介サイトを見る
+        </a>
       </div>
 
       <!-- メインコンテンツ -->
